@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}Pickup Ticket #{{ job.pickup_code }} — Jain University Tuck Shop{% endblock %}
+
+{% block content %}
+<div class="ticket-wrapper">
+    <div class="card ticket-card">
+        <div class="ticket-banner">
+            <div>
+                <span class="ticket-school">JAIN UNIVERSITY TUCK SHOP</span>
+                <h1>Official Print Pickup Ticket</h1>
+            </div>
+            <span class="status-badge status-{{ job.status|lower|replace('-', '') }}">
+                {% if job.status == 'Ready' %}Ready for Pickup
+                {% elif job.status == 'Collected' %}Completed
+                {% else %}{{ job.status }}{% endif %}
+            </span>
+        </div>
+
+        <div class="ticket-code-section">
+            <span class="ticket-code-label">4-DIGIT PICKUP CODE</span>
+            <div class="ticket-code-value">{{ job.pickup_code }}</div>
+            <p class="ticket-code-sub">Show this code at the Tuck Shop counter to collect your print.</p>
+        </div>
+
+        <div class="ticket-details-grid">
+            <div class="ticket-detail-box">
+                <h3>Student Details</h3>
+                <dl class="detail-list">
+                    <div><dt>USN / Register No.</dt><dd class="input-mono"><strong>{{ job.usn }}</strong></dd></div>
+                    <div><dt>Student Name</dt><dd>{{ job.student_name }}</dd></div>
+                    <div><dt>College Email</dt><dd>{{ job.college_email }}</dd></div>
+                </dl>
+            </div>
+
+            <div class="ticket-detail-box">
+                <h3>Print &amp; Payment Summary</h3>
+                <dl class="detail-list">
+                    <div><dt>Document</dt><dd>{{ job.original_filename }} ({{ job.file_size_bytes|filesize }})</dd></div>
+                    <div><dt>Specs</dt><dd>{{ job.page_count }} pg &times; {{ job.copies }} copy &middot; {{ 'B&W' if job.print_type == 'bw' else 'Color' }} &middot; {{ job.sides|capitalize }}-sided</dd></div>
+                    <div><dt>Finishing</dt><dd>{{ job.finishing|capitalize }}</dd></div>
+                    {% if job.instructions %}
+                    <div><dt>Notes</dt><dd>{{ job.instructions }}</dd></div>
+                    {% endif %}
+                    <div><dt>Total Amount</dt><dd><strong>&#8377;{{ job.total_amount|rupees }}</strong></dd></div>
+                    <div>
+                        <dt>Payment Status</dt>
+                        <dd>
+                            {% if job.payment_status == 'Paid' %}
+                                <span class="badge badge-blue">Paid ({{ job.upi_txn_ref or 'Settled' }})</span>
+                            {% else %}
+                                <span class="badge badge-orange">Unpaid (Pay at Counter)</span>
+                            {% endif %}
+                        </dd>
+                    </div>
+                    <div><dt>Submitted At</dt><dd>{{ job.created_at }}</dd></div>
+                </dl>
+            </div>
+        </div>
+
+        {% if job.payment_status == 'Unpaid' and job.status != 'Collected' %}
+        <div class="ticket-notice no-print-border">
+            <div class="alert alert-warning">
+                <strong>Reminder:</strong> Please collect and pay &#8377;{{ job.total_amount|rupees }} at the Tuck Shop counter.
+                Uncollected orders are marked <strong>No-Show</strong> and restrict Pay-at-Counter privileges on USN <strong>{{ job.usn }}</strong>.
+            </div>
+        </div>
+        {% endif %}
+
+        <div class="ticket-actions no-print">
+            <button type="button" onclick="window.print()" class="btn btn-primary">Print / Save Ticket</button>
+            <a href="{{ url_for('index', track=job.pickup_code) }}" class="btn btn-outline">Check Live Status</a>
+            <a href="{{ url_for('index') }}" class="btn btn-outline">Submit Another Print</a>
+        </div>
+    </div>
+</div>
+{% endblock %}

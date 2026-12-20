@@ -1,0 +1,281 @@
+{% extends "base.html" %}
+{% block title %}Staff Dashboard — Jain University Tuck Shop{% endblock %}
+
+{% block content %}
+<div class="page-header staff-header">
+    <div>
+        <h1>Tuck Shop Print Queue &amp; USN Control</h1>
+        <p class="subtitle">Verify student USNs, download PDFs, update print statuses, and manage No-Show flags.</p>
+    </div>
+    <div class="staff-controls">
+        <button type="button" id="toggleAutoRefreshBtn" class="btn btn-outline-sm" data-enabled="1">
+            Auto-Refresh: ON (15s)
+        </button>
+        <a href="{{ url_for('staff_dashboard', status=status_filter, q=search_query, tab=active_tab) }}" class="btn btn-primary btn-sm">
+            Refresh Now
+        </a>
+    </div>
+</div>
+
+<!-- Top Status Counters -->
+<div class="stats-grid">
+    <a href="{{ url_for('staff_dashboard', status='Queued') }}" class="stat-card stat-blue {% if status_filter == 'Queued' and active_tab == 'queue' %}stat-active{% endif %}">
+        <span class="stat-label">Queued</span>
+        <strong class="stat-value">{{ counts['Queued'] }}</strong>
+    </a>
+    <a href="{{ url_for('staff_dashboard', status='Preparing') }}" class="stat-card stat-orange {% if status_filter == 'Preparing' and active_tab == 'queue' %}stat-active{% endif %}">
+        <span class="stat-label">Preparing</span>
+        <strong class="stat-value">{{ counts['Preparing'] }}</strong>
+    </a>
+    <a href="{{ url_for('staff_dashboard', status='Ready') }}" class="stat-card stat-green {% if status_filter == 'Ready' and active_tab == 'queue' %}stat-active{% endif %}">
+        <span class="stat-label">Ready for Pickup</span>
+        <strong class="stat-value">{{ counts['Ready'] }}</strong>
+    </a>
+    <a href="{{ url_for('staff_dashboard', status='Collected') }}" class="stat-card stat-neutral {% if status_filter == 'Collected' and active_tab == 'queue' %}stat-active{% endif %}">
+        <span class="stat-label">Completed</span>
+        <strong class="stat-value">{{ counts['Collected'] }}</strong>
+    </a>
+    <a href="{{ url_for('staff_dashboard', tab='flagged') }}" class="stat-card stat-red {% if active_tab == 'flagged' %}stat-active{% endif %}">
+        <span class="stat-label">No-Show / Flagged USNs</span>
+        <strong class="stat-value">{{ counts['No-Show'] }} / {{ flagged_usns|length }}</strong>
+    </a>
+</div>
+
+<!-- View Tabs -->
+<div class="tab-bar">
+    <a href="{{ url_for('staff_dashboard', status=status_filter, q=search_query, tab='queue') }}"
+       class="tab-link {% if active_tab != 'flagged' %}active{% endif %}">
+        Print Queue ({{ jobs|length }})
+    </a>
+    <a href="{{ url_for('staff_dashboard', tab='flagged') }}"
+       class="tab-link {% if active_tab == 'flagged' %}active{% endif %}">
+        Flagged USNs
+        {% if flagged_usns|length > 0 %}
+            <span class="badge badge-red">{{ flagged_usns|length }}</span>
+        {% endif %}
+    </a>
+</div>
+
+{% if active_tab == 'flagged' %}
+    <!-- Flagged USNs Section -->
+    <section class="card">
+        <div class="card-header">
+            <h2>Flagged Student USNs (No-Show / Uncollected Prints)</h2>
+        </div>
+        <div class="card-body">
+            {% if flagged_usns %}
+                <p class="subtitle">Students listed below are restricted from placing <strong>Pay at Counter</strong> orders until their dues are settled and their flag is cleared.</p>
+                <div class="table-responsive">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>USN / Register No.</th>
+                                <th>Student Details</th>
+                                <th>College Email</th>
+                                <th>No-Show Orders</th>
+                                <th>Unpaid Dues</th>
+                                <th>Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for item in flagged_usns %}
+                            <tr>
+                                <td>
+                                    <span class="badge badge-red">FLAGGED</span>
+                                    <div class="usn-text">{{ item.usn }}</div>
+                                </td>
+                                <td>
+                                    <strong>{{ item.student_name }}</strong>
+                                </td>
+                                <td>{{ item.college_email }}</td>
+                                <td>
+                                    <strong>{{ item.no_show_count }}</strong> order(s)
+                                    <div class="muted-small input-mono">Codes: {{ item.pickup_codes }}</div>
+                                </td>
+                                <td><strong class="text-red">&#8377;{{ item.total_dues|rupees }}</strong></td>
+                                <td>
+                                    <form action="{{ url_for('clear_usn_flag', usn=item.usn) }}" method="post" onsubmit="return confirm('Confirm dues settled and clear flag for {{ item.usn }}?');">
+                                        <button type="submit" class="btn btn-primary btn-sm">Clear Flag</button>
+                                    </form>
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {% else %}
+                <div class="empty-state">
+                    No flagged USNs right now. All student accounts are in good standing.
+                </div>
+            {% endif %}
+        </div>
+    </section>
+{% else %}
+    <!-- Filter & Search Bar -->
+    <section class="card filter-card">
+        <div class="card-body filter-bar">
+            <div class="filter-pills">
+                {% for opt, label in [('All', 'All'), ('Queued', 'Queued'), ('Preparing', 'Preparing'), ('Ready', 'Ready'), ('Collected', 'Collected'), ('No-Show', 'No-Show')] %}
+                    <a href="{{ url_for('staff_dashboard', status=opt, q=search_query) }}"
+                       class="filter-pill {% if status_filter == opt %}active{% endif %}">
+                        {{ label }}
+                    </a>
+                {% endfor %}
+            </div>
+
+            <form action="{{ url_for('staff_dashboard') }}" method="get" class="search-form">
+                <input type="hidden" name="status" value="{{ status_filter }}">
+                <input type="text"
+                       name="q"
+                       value="{{ search_query }}"
+                       placeholder="Search 4-digit code or USN..."
+                       class="input-mono">
+                <button type="submit" class="btn btn-primary btn-sm">Search</button>
+                {% if search_query or status_filter != 'All' %}
+                    <a href="{{ url_for('staff_dashboard') }}" class="btn btn-outline-sm">Reset</a>
+                {% endif %}
+            </form>
+        </div>
+    </section>
+
+    <!-- Print Queue Table -->
+    <section class="card">
+        <div class="table-responsive">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>4-Digit Code</th>
+                        <th>Student USN &amp; Name</th>
+                        <th>PDF File</th>
+                        <th>Print Specs</th>
+                        <th>Amount &amp; Payment</th>
+                        <th>Status &amp; Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% if jobs %}
+                        {% for job in jobs %}
+                        <tr class="{% if job.status == 'No-Show' %}row-noshow{% endif %}">
+                            <td>
+                                <div class="code-cell">{{ job.pickup_code }}</div>
+                                <div class="muted-small">{{ job.created_at }}</div>
+                            </td>
+                            <td>
+                                <div class="student-cell-top">
+                                    <span class="badge badge-blue input-mono">{{ job.usn }}</span>
+                                    {% if job.usn in flagged_map %}
+                                        <span class="badge badge-red" title="USN has active No-Show records">
+                                            FLAGGED ({{ flagged_map[job.usn] }} No-Show)
+                                        </span>
+                                    {% endif %}
+                                </div>
+                                <strong>{{ job.student_name }}</strong>
+                                <div class="muted-small">{{ job.college_email }}</div>
+                            </td>
+                            <td>
+                                <div class="file-name-cell" title="{{ job.original_filename }}">{{ job.original_filename }}</div>
+                                <div class="muted-small">{{ job.file_size_bytes|filesize }}</div>
+                                <div class="file-actions">
+                                    <a href="{{ url_for('download_pdf', job_id=job.id) }}" class="btn btn-primary btn-xs">Download PDF</a>
+                                    <a href="{{ url_for('download_pdf', job_id=job.id, view=1) }}" target="_blank" rel="noopener" class="btn btn-outline-xs">Open</a>
+                                </div>
+                            </td>
+                            <td>
+                                <div>
+                                    <strong>{{ job.page_count }} pg</strong> &times; <strong>{{ job.copies }} copy</strong>
+                                </div>
+                                <div class="muted-small">
+                                    {{ 'B&W' if job.print_type == 'bw' else 'Color' }} &middot;
+                                    {{ job.sides|capitalize }}-sided &middot;
+                                    {% if job.finishing == 'spiral' %}Spiral Bind
+                                    {% elif job.finishing == 'staple' %}Corner Staple
+                                    {% else %}No Finishing{% endif %}
+                                </div>
+                                {% if job.instructions %}
+                                    <div class="notes-tag">Note: {{ job.instructions }}</div>
+                                {% endif %}
+                            </td>
+                            <td>
+                                <div class="amount-cell">&#8377;{{ job.total_amount|rupees }}</div>
+                                {% if job.payment_status == 'Paid' %}
+                                    <span class="badge badge-blue">Paid</span>
+                                    {% if job.upi_txn_ref %}
+                                        <div class="muted-small input-mono">{{ job.upi_txn_ref }}</div>
+                                    {% endif %}
+                                {% else %}
+                                    <span class="badge badge-orange">Pay at Counter</span>
+                                {% endif %}
+                            </td>
+                            <td>
+                                <div class="status-wrap">
+                                    <span class="status-badge status-{{ job.status|lower|replace('-', '') }}">
+                                        {% if job.status == 'Ready' %}Ready for Pickup
+                                        {% elif job.status == 'Collected' %}Completed
+                                        {% else %}{{ job.status }}{% endif %}
+                                    </span>
+                                </div>
+                                <div class="action-buttons">
+                                    {% if job.status == 'Queued' %}
+                                        <form action="{{ url_for('update_job_status', job_id=job.id) }}" method="post">
+                                            <input type="hidden" name="action" value="start_printing">
+                                            <input type="hidden" name="current_filter" value="{{ status_filter }}">
+                                            <input type="hidden" name="current_search" value="{{ search_query }}">
+                                            <button type="submit" class="btn btn-orange btn-xs">Start Printing</button>
+                                        </form>
+                                        <form action="{{ url_for('update_job_status', job_id=job.id) }}" method="post" onsubmit="return confirm('Mark #{{ job.pickup_code }} ({{ job.usn }}) as No-Show and flag this USN?');">
+                                            <input type="hidden" name="action" value="mark_no_show">
+                                            <input type="hidden" name="current_filter" value="{{ status_filter }}">
+                                            <input type="hidden" name="current_search" value="{{ search_query }}">
+                                            <button type="submit" class="btn btn-red-outline btn-xs">Mark No-Show</button>
+                                        </form>
+                                    {% elif job.status == 'Preparing' %}
+                                        <form action="{{ url_for('update_job_status', job_id=job.id) }}" method="post">
+                                            <input type="hidden" name="action" value="mark_ready">
+                                            <input type="hidden" name="current_filter" value="{{ status_filter }}">
+                                            <input type="hidden" name="current_search" value="{{ search_query }}">
+                                            <button type="submit" class="btn btn-primary btn-xs">Mark Ready</button>
+                                        </form>
+                                        <form action="{{ url_for('update_job_status', job_id=job.id) }}" method="post" onsubmit="return confirm('Mark #{{ job.pickup_code }} ({{ job.usn }}) as No-Show and flag this USN?');">
+                                            <input type="hidden" name="action" value="mark_no_show">
+                                            <input type="hidden" name="current_filter" value="{{ status_filter }}">
+                                            <input type="hidden" name="current_search" value="{{ search_query }}">
+                                            <button type="submit" class="btn btn-red-outline btn-xs">Mark No-Show</button>
+                                        </form>
+                                    {% elif job.status == 'Ready' %}
+                                        <form action="{{ url_for('update_job_status', job_id=job.id) }}" method="post">
+                                            <input type="hidden" name="action" value="mark_collected">
+                                            <input type="hidden" name="current_filter" value="{{ status_filter }}">
+                                            <input type="hidden" name="current_search" value="{{ search_query }}">
+                                            <button type="submit" class="btn btn-green btn-xs">Mark Collected &amp; Paid</button>
+                                        </form>
+                                        <form action="{{ url_for('update_job_status', job_id=job.id) }}" method="post" onsubmit="return confirm('Mark #{{ job.pickup_code }} ({{ job.usn }}) as No-Show and flag this USN?');">
+                                            <input type="hidden" name="action" value="mark_no_show">
+                                            <input type="hidden" name="current_filter" value="{{ status_filter }}">
+                                            <input type="hidden" name="current_search" value="{{ search_query }}">
+                                            <button type="submit" class="btn btn-red-outline btn-xs">Mark No-Show</button>
+                                        </form>
+                                    {% elif job.status == 'No-Show' %}
+                                        <form action="{{ url_for('update_job_status', job_id=job.id) }}" method="post">
+                                            <input type="hidden" name="action" value="mark_collected">
+                                            <input type="hidden" name="current_filter" value="{{ status_filter }}">
+                                            <input type="hidden" name="current_search" value="{{ search_query }}">
+                                            <button type="submit" class="btn btn-green btn-xs">Settle &amp; Mark Collected</button>
+                                        </form>
+                                    {% endif %}
+                                </div>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    {% else %}
+                        <tr>
+                            <td colspan="6" class="empty-state">
+                                No print jobs match the current filter.
+                            </td>
+                        </tr>
+                    {% endif %}
+                </tbody>
+            </table>
+        </div>
+    </section>
+{% endif %}
+{% endblock %}

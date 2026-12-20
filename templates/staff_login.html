@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Staff Login — Jain University Tuck Shop{% endblock %}
+
+{% block content %}
+<div class="login-wrapper">
+    <section class="card login-card">
+        <div class="card-header">
+            <h2>Tuck Shop Staff Sign In</h2>
+        </div>
+        <div class="card-body">
+            <p class="subtitle">Enter the staff PIN to access incoming print jobs, PDF downloads, and USN flags.</p>
+            <form action="{{ url_for('staff_login') }}" method="post">
+                <div class="form-group">
+                    <label for="pin">Staff PIN / Password</label>
+                    <input type="password" id="pin" name="pin" required autofocus placeholder="Enter staff PIN">
+                </div>
+                <button type="submit" class="btn btn-primary btn-block">Sign In to Staff Dashboard</button>
+            </form>
+            <div class="demo-note">
+                Default demo PIN: <code>admin123</code>
+            </div>
+        </div>
+    </section>
+</div>
+{% endblock %}

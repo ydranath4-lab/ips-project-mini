@@ -1,0 +1,483 @@
+{% extends "base.html" %}
+{% block title %}Student Print Portal — Jain University Tuck Shop{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h1>Student PDF Print Submission</h1>
+        <p class="subtitle">Submit PDFs remotely using your official USN and collect them at the Tuck Shop with your 4-digit pickup code.</p>
+    </div>
+</div>
+
+<div class="portal-grid">
+    <!-- Left Column: Student Account + Print Submission Form -->
+    <div class="portal-main">
+        <!-- Step 1: Student Login / Account -->
+        <section class="card" id="studentAuthCard">
+            <div class="card-header card-header-between">
+                <div class="card-header-left">
+                    <span class="step-pill">1</span>
+                    <h2>{% if logged_in_student %}Student Account (Signed In){% else %}Student Sign In (Save Your Details){% endif %}</h2>
+                </div>
+                {% if logged_in_student %}
+                <form action="{{ url_for('student_logout') }}" method="post" class="inline-form">
+                    <button type="submit" class="btn btn-outline-sm">Switch Student / Log Out</button>
+                </form>
+                {% endif %}
+            </div>
+            <div class="card-body">
+                {% if logged_in_student %}
+                    <div class="signed-in-bar">
+                        <div class="signed-in-info">
+                            <span class="badge badge-blue input-mono">{{ logged_in_student.usn }}</span>
+                            <strong>{{ logged_in_student.student_name }}</strong>
+                            <span class="muted-inline">{{ logged_in_student.college_email }}</span>
+                        </div>
+                        <span class="badge badge-green">Verified &amp; Remembered</span>
+                    </div>
+                    {% if student_flag and student_flag.is_flagged %}
+                        <div id="usnFlagAlert" class="alert alert-error mt-12" role="alert">
+                            <strong>USN Flagged ({{ student_flag.active_no_shows }} No-Show):</strong>
+                            USN <code>{{ student_flag.usn }}</code> has &#8377;{{ student_flag.unpaid_dues|rupees }} in uncollected orders
+                            (Code: {{ student_flag.no_show_codes|join(', ') }}). <strong>Pay at Counter is disabled</strong> until cleared by staff.
+                            You can still submit prepaid orders using Pay Now (UPI).
+                        </div>
+                    {% else %}
+                        <div id="usnFlagAlert" class="alert alert-error hidden mt-12" role="alert"></div>
+                    {% endif %}
+                {% else %}
+                    <div id="usnFlagAlert" class="alert alert-error hidden" role="alert"></div>
+
+                    <div class="auth-mode-tabs" role="tablist">
+                        <button type="button" class="auth-tab-btn active" id="tabRegisterBtn" data-mode="register">
+                            First-Time Student Sign In
+                        </button>
+                        <button type="button" class="auth-tab-btn" id="tabQuickBtn" data-mode="quick">
+                            Returning Student (USN Only)
+                        </button>
+                    </div>
+
+                    <form id="registerLoginForm" action="{{ url_for('student_login') }}" method="post">
+                        <input type="hidden" name="login_mode" value="register">
+                        <div class="form-grid-3">
+                            <div class="form-group">
+                                <label for="usn">Official College ID / USN <span class="req">*</span></label>
+                                <input type="text"
+                                       id="usn"
+                                       name="usn"
+                                       required
+                                       maxlength="10"
+                                       pattern="2[0-9][Bb][Tt][Rr][A-Za-z0-9]{5}"
+                                       title="Must match 2*BTR***** (e.g. 26BTRCF015)"
+                                       placeholder="e.g. 26BTRCF015"
+                                       autocomplete="off"
+                                       class="input-mono uppercase-input">
+                                <span class="field-hint" id="usnHint">Format: 2*BTR***** (e.g. 26BTRCF015)</span>
+                            </div>
+
+                            <div class="form-group">
+                                <label for="student_name">Full Name <span class="req">*</span></label>
+                                <input type="text"
+                                       id="student_name"
+                                       name="student_name"
+                                       required
+                                       maxlength="80"
+                                       placeholder="e.g. Aarav Sharma">
+                            </div>
+
+                            <div class="form-group">
+                                <label for="college_email">Official College Email <span class="req">*</span></label>
+                                <input type="email"
+                                       id="college_email"
+                                       name="college_email"
+                                       required
+                                       placeholder="name.usn@{{ allowed_domain }}">
+                                <span class="field-hint">Must end with @{{ allowed_domain }}</span>
+                            </div>
+                        </div>
+                        <div class="auth-submit-row">
+                            <button type="submit" class="btn btn-primary">Verify &amp; Save Student Login</button>
+                            <span class="field-hint">Sign in once — your details stay saved for all future print orders.</span>
+                        </div>
+                    </form>
+
+                    <form id="quickLoginForm" action="{{ url_for('student_login') }}" method="post" class="hidden">
+                        <input type="hidden" name="login_mode" value="quick">
+                        <div class="quick-login-row">
+                            <div class="form-group quick-login-input">
+                                <label for="quick_usn">Registered USN <span class="req">*</span></label>
+                                <input type="text"
+                                       id="quick_usn"
+                                       name="usn"
+                                       required
+                                       maxlength="10"
+                                       pattern="2[0-9][Bb][Tt][Rr][A-Za-z0-9]{5}"
+                                       title="Must match 2*BTR***** (e.g. 26BTRCF015)"
+                                       placeholder="e.g. 26BTRCF015"
+                                       autocomplete="off"
+                                       class="input-mono uppercase-input">
+                                <span class="field-hint">Format: 2*BTR***** (e.g. 26BTRCF015)</span>
+                            </div>
+                            <button type="submit" class="btn btn-primary quick-login-btn">Sign In with USN</button>
+                        </div>
+                    </form>
+                {% endif %}
+            </div>
+        </section>
+
+        <form id="printOrderForm"
+              action="{{ url_for('submit_print_job') }}"
+              method="post"
+              enctype="multipart/form-data"
+              data-logged-in="{{ '1' if logged_in_student else '0' }}"
+              data-student-usn="{{ logged_in_student.usn if logged_in_student else '' }}"
+              data-student-flagged="{{ '1' if (student_flag and student_flag.is_flagged) else '0' }}">
+            <input type="hidden" name="upi_confirmed" id="upiConfirmedInput" value="0">
+            <input type="hidden" name="upi_txn_ref" id="upiTxnRefInput" value="">
+
+            <!-- Step 2: PDF Upload & Print Settings -->
+            <section class="card">
+                <div class="card-header">
+                    <span class="step-pill">2</span>
+                    <h2>PDF Document &amp; Print Settings</h2>
+                </div>
+                <div class="card-body">
+                    <div class="form-group">
+                        <label for="pdf_file">Upload PDF File (.pdf only, max 20 MB) <span class="req">*</span></label>
+                        <div class="file-upload-box" id="fileDropBox">
+                            <input type="file"
+                                   id="pdf_file"
+                                   name="pdf_file"
+                                   accept=".pdf,application/pdf"
+                                   required>
+                            <div id="fileInfoPanel" class="file-info-panel hidden">
+                                <span class="badge badge-blue" id="fileNameBadge"></span>
+                                <span class="badge badge-neutral" id="fileSizeBadge"></span>
+                                <span class="badge badge-orange hidden" id="fileDetectStatus"></span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="form-grid-3">
+                        <div class="form-group">
+                            <label for="page_count">Total Pages <span class="req">*</span></label>
+                            <input type="number"
+                                   id="page_count"
+                                   name="page_count"
+                                   min="1"
+                                   max="500"
+                                   value="1"
+                                   required>
+                            <span class="field-hint" id="pageCountHint">Auto-detected on PDF select (editable)</span>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="copies">Copies (1–50) <span class="req">*</span></label>
+                            <input type="number"
+                                   id="copies"
+                                   name="copies"
+                                   min="1"
+                                   max="50"
+                                   value="1"
+                                   required>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="finishing">Finishing</label>
+                            <select id="finishing" name="finishing">
+                                <option value="none">None (+&#8377;0)</option>
+                                <option value="staple">Corner Staple (+&#8377;0)</option>
+                                <option value="spiral">Spiral Binding (+&#8377;{{ spiral_fee }}/copy)</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="form-grid-2">
+                        <div class="form-group">
+                            <label>Print Type <span class="req">*</span></label>
+                            <div class="radio-card-group">
+                                <label class="radio-card">
+                                    <input type="radio" name="print_type" value="bw" checked>
+                                    <span>
+                                        <strong>Black &amp; White</strong>
+                                        <small>&#8377;{{ bw_single_rate }} single / &#8377;{{ "%.2f"|format(bw_double_rate) }} double</small>
+                                    </span>
+                                </label>
+                                <label class="radio-card">
+                                    <input type="radio" name="print_type" value="color">
+                                    <span>
+                                        <strong>Color Print</strong>
+                                        <small>&#8377;{{ color_single_rate }} single / &#8377;{{ color_double_rate }} double</small>
+                                    </span>
+                                </label>
+                            </div>
+                        </div>
+
+                        <div class="form-group">
+                            <label>Page Sides <span class="req">*</span></label>
+                            <div class="radio-card-group">
+                                <label class="radio-card">
+                                    <input type="radio" name="sides" value="single" checked>
+                                    <span>
+                                        <strong>Single-sided</strong>
+                                        <small>Standard (&#8377;{{ bw_single_rate }} B&amp;W / &#8377;{{ color_single_rate }} Color)</small>
+                                    </span>
+                                </label>
+                                <label class="radio-card">
+                                    <input type="radio" name="sides" value="double">
+                                    <span>
+                                        <strong>Double-sided</strong>
+                                        <small>Discount (&#8377;{{ "%.2f"|format(bw_double_rate) }} B&amp;W / &#8377;{{ color_double_rate }} Color)</small>
+                                    </span>
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="instructions">Special Instructions (optional)</label>
+                        <input type="text"
+                               id="instructions"
+                               name="instructions"
+                               maxlength="250"
+                               placeholder="e.g. Print pages 1–4 only, thick cover sheet">
+                    </div>
+
+                    <div class="cost-summary-bar" id="costSummaryBar">
+                        <div>
+                            <span class="cost-label">Estimated Print Cost</span>
+                            <div class="cost-breakdown" id="costBreakdownText">1 page &times; 1 copy &times; &#8377;2 = &#8377;2</div>
+                        </div>
+                        <div class="cost-total" id="costTotalDisplay">&#8377;2</div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Step 3: Payment Method -->
+            <section class="card">
+                <div class="card-header">
+                    <span class="step-pill">3</span>
+                    <h2>Payment Method &amp; Submit</h2>
+                </div>
+                <div class="card-body">
+                    <div class="payment-options">
+                        <label class="payment-card">
+                            <input type="radio" name="payment_method" value="online_upi" id="payOnlineRadio" checked>
+                            <div class="payment-card-content">
+                                <div class="payment-card-title">
+                                    <strong>Pay Now (UPI QR Code / Simulated UPI)</strong>
+                                    <span class="badge badge-blue">Instant Paid</span>
+                                </div>
+                                <p>Scan the Tuck Shop UPI QR code or use simulated UPI payment. Your job enters the queue as <strong>Paid</strong>.</p>
+                            </div>
+                        </label>
+
+                        <label class="payment-card" id="payCounterLabel">
+                            <input type="radio" name="payment_method" value="pay_at_counter" id="payCounterRadio">
+                            <div class="payment-card-content">
+                                <div class="payment-card-title">
+                                    <strong>Pay at Counter (Cash / UPI on Pickup)</strong>
+                                    <span class="badge badge-orange">Accountability Logged</span>
+                                </div>
+                                <p>Pay when collecting your print at the Tuck Shop desk.</p>
+                            </div>
+                        </label>
+                    </div>
+
+                    <div id="counterWarningBox" class="alert alert-warning hidden">
+                        <strong>USN Accountability Notice:</strong> This Pay-at-Counter order is permanently tied to your USN.
+                        If not collected, staff will mark it as <strong>No-Show / Abandoned</strong> and your USN will be flagged,
+                        blocking future Pay-at-Counter orders until dues are settled.
+                    </div>
+
+                    <div id="loginRequiredAlert" class="alert alert-error hidden mt-12" role="alert">
+                        Please sign in with your Student USN in <strong>Step 1</strong> above before submitting a print order.
+                    </div>
+
+                    <div class="form-actions">
+                        <button type="submit" id="submitOrderBtn" class="btn btn-primary btn-lg">
+                            Proceed to UPI Payment &amp; Submit
+                        </button>
+                    </div>
+                </div>
+            </section>
+        </form>
+    </div>
+
+    <!-- Right Column: Track My Print & Rate Card -->
+    <aside class="portal-sidebar">
+        <section class="card">
+            <div class="card-header">
+                <h2>Track My Print</h2>
+            </div>
+            <div class="card-body">
+                <form action="{{ url_for('index') }}" method="get" class="track-form">
+                    <div class="form-group">
+                        <label for="track">4-Digit Code or USN</label>
+                        <div class="input-with-btn">
+                            <input type="text"
+                                   id="track"
+                                   name="track"
+                                   value="{{ track_query }}"
+                                   placeholder="e.g. 4829 or 26BTRCF015"
+                                   class="input-mono uppercase-input"
+                                   required>
+                            <button type="submit" class="btn btn-primary">Track</button>
+                        </div>
+                    </div>
+                </form>
+
+                {% if track_query %}
+                    {% if tracked_jobs %}
+                        <div class="tracked-list">
+                            {% for job in tracked_jobs %}
+                                <div class="tracked-item">
+                                    <div class="tracked-item-top">
+                                        <span class="pickup-code-sm">#{{ job.pickup_code }}</span>
+                                        <span class="status-badge status-{{ job.status|lower|replace('-', '') }}">
+                                            {% if job.status == 'Ready' %}Ready for Pickup
+                                            {% elif job.status == 'Collected' %}Completed
+                                            {% else %}{{ job.status }}{% endif %}
+                                        </span>
+                                    </div>
+                                    <div class="tracked-item-file" title="{{ job.original_filename }}">{{ job.original_filename }}</div>
+                                    <div class="tracked-item-meta">
+                                        <span>USN: <strong>{{ job.usn }}</strong></span>
+                                        <span>&#8377;{{ job.total_amount|rupees }} &middot;
+                                            <strong class="{% if job.payment_status == 'Paid' %}text-blue{% else %}text-orange{% endif %}">
+                                                {{ job.payment_status }}
+                                            </strong>
+                                        </span>
+                                    </div>
+                                    <a href="{{ url_for('view_ticket', pickup_code=job.pickup_code) }}" class="btn btn-outline-sm btn-block">
+                                        Open Pickup Ticket
+                                    </a>
+                                </div>
+                            {% endfor %}
+                        </div>
+                    {% else %}
+                        <div class="alert alert-info">
+                            No print orders found for <strong>{{ track_query }}</strong>.
+                        </div>
+                    {% endif %}
+                {% elif logged_in_student and my_recent_jobs %}
+                    <div class="my-recent-header">My Recent Prints ({{ logged_in_student.usn }})</div>
+                    <div class="tracked-list">
+                        {% for job in my_recent_jobs %}
+                            <div class="tracked-item">
+                                <div class="tracked-item-top">
+                                    <span class="pickup-code-sm">#{{ job.pickup_code }}</span>
+                                    <span class="status-badge status-{{ job.status|lower|replace('-', '') }}">
+                                        {% if job.status == 'Ready' %}Ready for Pickup
+                                        {% elif job.status == 'Collected' %}Completed
+                                        {% else %}{{ job.status }}{% endif %}
+                                    </span>
+                                </div>
+                                <div class="tracked-item-file" title="{{ job.original_filename }}">{{ job.original_filename }}</div>
+                                <div class="tracked-item-meta">
+                                    <span>&#8377;{{ job.total_amount|rupees }}</span>
+                                    <strong class="{% if job.payment_status == 'Paid' %}text-blue{% else %}text-orange{% endif %}">
+                                        {{ job.payment_status }}
+                                    </strong>
+                                </div>
+                                <a href="{{ url_for('view_ticket', pickup_code=job.pickup_code) }}" class="btn btn-outline-sm btn-block">
+                                    Open Pickup Ticket
+                                </a>
+                            </div>
+                        {% endfor %}
+                    </div>
+                {% endif %}
+            </div>
+        </section>
+
+        <section class="card">
+            <div class="card-header">
+                <h2>Tuck Shop Print Rates</h2>
+            </div>
+            <div class="card-body">
+                <table class="rate-table">
+                    <tbody>
+                        <tr>
+                            <td>B&amp;W (Single-sided)</td>
+                            <td class="text-right"><strong>&#8377;{{ bw_single_rate }} / page</strong></td>
+                        </tr>
+                        <tr>
+                            <td>B&amp;W (Double-sided)</td>
+                            <td class="text-right"><strong>&#8377;{{ "%.2f"|format(bw_double_rate) }} / page</strong></td>
+                        </tr>
+                        <tr>
+                            <td>Color (Single-sided)</td>
+                            <td class="text-right"><strong>&#8377;{{ color_single_rate }} / page</strong></td>
+                        </tr>
+                        <tr>
+                            <td>Color (Double-sided)</td>
+                            <td class="text-right"><strong>&#8377;{{ color_double_rate }} / page</strong></td>
+                        </tr>
+                        <tr>
+                            <td>Corner Staple</td>
+                            <td class="text-right"><strong>&#8377;0 (Free)</strong></td>
+                        </tr>
+                        <tr>
+                            <td>Spiral Binding</td>
+                            <td class="text-right"><strong>&#8377;{{ spiral_fee }} / copy</strong></td>
+                        </tr>
+                        <tr>
+                            <td>Max PDF File Size</td>
+                            <td class="text-right"><strong>20 MB</strong></td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </aside>
+</div>
+
+<!-- UPI Payment Modal (QR Code + Simulated UPI) -->
+<div id="upiModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="upiModalTitle">
+    <div class="modal-box modal-box-wide">
+        <div class="modal-header">
+            <h3 id="upiModalTitle">UPI Payment — Jain University Tuck Shop</h3>
+            <button type="button" id="closeUpiModal" class="modal-close" aria-label="Close">&times;</button>
+        </div>
+        <div class="modal-body">
+            <div class="upi-summary-box">
+                <div><span>Payee UPI ID</span><strong class="input-mono">tuckshop@jainuniversity</strong></div>
+                <div><span>Student USN</span><strong id="modalUsn" class="input-mono">-</strong></div>
+                <div><span>Amount Payable</span><strong id="modalAmount" class="upi-amount">&#8377;0</strong></div>
+            </div>
+
+            <div class="upi-qr-section">
+                <div class="upi-qr-frame">
+                    <img id="upiQrImg" src="" alt="UPI Payment QR Code" width="176" height="176">
+                </div>
+                <div class="upi-qr-details">
+                    <strong>Option 1: Scan &amp; Pay via UPI QR</strong>
+                    <p class="field-hint">Scan with GPay, PhonePe, Paytm, or BHIM to pay the exact amount shown above.</p>
+                    <div class="form-group">
+                        <label for="modalUpiRef">UTR / UPI Reference No. (optional)</label>
+                        <input type="text" id="modalUpiRef" class="input-mono" placeholder="e.g. 432198765432">
+                    </div>
+                    <button type="button" id="confirmQrUpiBtn" class="btn btn-primary btn-block">
+                        I Have Paid via QR &amp; Submit
+                    </button>
+                </div>
+            </div>
+
+            <div class="upi-divider"><span>OR FOR QUICK DEMO</span></div>
+
+            <div class="upi-sim-box">
+                <div>
+                    <strong>Option 2: Simulated UPI Payment</strong>
+                    <p class="field-hint">Instantly simulate an online UPI settlement without scanning the QR code.</p>
+                </div>
+                <button type="button" id="simulateUpiBtn" class="btn btn-orange">
+                    Simulate UPI Payment &amp; Submit
+                </button>
+            </div>
+        </div>
+        <div class="modal-footer">
+            <button type="button" id="cancelUpiBtn" class="btn btn-outline">Cancel</button>
+        </div>
+    </div>
+</div>
+{% endblock %}
