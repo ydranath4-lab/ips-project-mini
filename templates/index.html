@@ -425,6 +425,14 @@
                             <td>Max PDF File Size</td>
                             <td class="text-right"><strong>20 MB</strong></td>
                         </tr>
+                        <tr>
+                            <td>Shop Printer Status</td>
+                            <td class="text-right">
+                                <span class="badge {{ printer_readiness.badge_class }}" title="{{ printer_readiness.message }}">
+                                    {{ printer_readiness.label }}
+                                </span>
+                            </td>
+                        </tr>
                     </tbody>
                 </table>
             </div>

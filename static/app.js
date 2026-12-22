@@ -361,4 +361,99 @@
             }
         });
     }
+
+    // ---------------- Owner Dashboard: 1-Click PDF Browser Print ---------------- //
+    const printButtons = document.querySelectorAll(".js-print-pdf");
+    if (printButtons.length > 0) {
+        let activePrintFrame = null;
+
+        printButtons.forEach(function (btn) {
+            btn.addEventListener("click", function () {
+                const pdfUrl = btn.dataset.pdfUrl;
+                if (!pdfUrl) return;
+
+                const originalText = btn.textContent;
+                btn.disabled = true;
+                btn.textContent = "Opening Print...";
+
+                if (activePrintFrame && activePrintFrame.parentNode) {
+                    activePrintFrame.parentNode.removeChild(activePrintFrame);
+                }
+
+                const iframe = document.createElement("iframe");
+                iframe.style.position = "fixed";
+                iframe.style.right = "0";
+                iframe.style.bottom = "0";
+                iframe.style.width = "0";
+                iframe.style.height = "0";
+                iframe.style.border = "0";
+                iframe.setAttribute("aria-hidden", "true");
+                activePrintFrame = iframe;
+
+                let handled = false;
+                const fallbackTimer = setTimeout(function () {
+                    if (!handled) {
+                        handled = true;
+                        btn.disabled = false;
+                        btn.textContent = originalText;
+                        window.open(pdfUrl, "_blank", "noopener");
+                    }
+                }, 5000);
+
+                iframe.addEventListener("load", function () {
+                    if (handled) return;
+                    handled = true;
+                    clearTimeout(fallbackTimer);
+                    btn.disabled = false;
+                    btn.textContent = originalText;
+                    try {
+                        iframe.contentWindow.focus();
+                        iframe.contentWindow.print();
+                    } catch (_) {
+                        window.open(pdfUrl, "_blank", "noopener");
+                    }
+                });
+
+                iframe.src = pdfUrl;
+                document.body.appendChild(iframe);
+            });
+        });
+    }
+
+    // ---------------- Owner Dashboard: Printer Protocol Port Sync & Live Check ---------------- //
+    const protocolSelect = document.getElementById("protocol");
+    const printerPortInput = document.getElementById("printer_port");
+    if (protocolSelect && printerPortInput) {
+        protocolSelect.addEventListener("change", function () {
+            if (this.value === "ipp" && (printerPortInput.value === "9100" || !printerPortInput.value)) {
+                printerPortInput.value = "631";
+            } else if (this.value === "raw_9100" && (printerPortInput.value === "631" || !printerPortInput.value)) {
+                printerPortInput.value = "9100";
+            }
+        });
+    }
+
+    const checkPrinterBtn = document.getElementById("checkPrinterNowBtn");
+    const printerBadge = document.getElementById("printerStatusBadge");
+    const printerDetail = document.getElementById("printerStatusDetail");
+    if (checkPrinterBtn && printerBadge && printerDetail) {
+        checkPrinterBtn.addEventListener("click", async function () {
+            checkPrinterBtn.disabled = true;
+            checkPrinterBtn.textContent = "Checking...";
+            try {
+                const res = await fetch("/api/printer-status?live=1");
+                if (res.ok) {
+                    const data = await res.json();
+                    printerBadge.className = "badge " + (data.badge_class || "badge-neutral");
+                    printerBadge.textContent = data.label || data.status || "Checked";
+                    printerDetail.textContent = data.message || "";
+                }
+            } catch (_) {
+                printerDetail.textContent = "Could not reach server to check printer.";
+            } finally {
+                checkPrinterBtn.disabled = false;
+                checkPrinterBtn.textContent = "Check Now";
+            }
+        });
+    }
 })();

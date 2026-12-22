@@ -1,11 +1,14 @@
 {% extends "base.html" %}
-{% block title %}Staff Dashboard — Jain University Tuck Shop{% endblock %}
+{% block title %}Owner Dashboard — Jain University Tuck Shop{% endblock %}
 
 {% block content %}
 <div class="page-header staff-header">
     <div>
-        <h1>Tuck Shop Print Queue &amp; USN Control</h1>
-        <p class="subtitle">Verify student USNs, download PDFs, update print statuses, and manage No-Show flags.</p>
+        <h1>Owner Dashboard &mdash; Print Works &amp; Printer Control</h1>
+        <p class="subtitle">
+            Signed in as <strong class="input-mono">{{ owner_login_id }}</strong>.
+            Track incoming PDF print works, print directly, update order statuses, and manage No-Show flags.
+        </p>
     </div>
     <div class="staff-controls">
         <button type="button" id="toggleAutoRefreshBtn" class="btn btn-outline-sm" data-enabled="1">
@@ -24,7 +27,7 @@
         <strong class="stat-value">{{ counts['Queued'] }}</strong>
     </a>
     <a href="{{ url_for('staff_dashboard', status='Preparing') }}" class="stat-card stat-orange {% if status_filter == 'Preparing' and active_tab == 'queue' %}stat-active{% endif %}">
-        <span class="stat-label">Preparing</span>
+        <span class="stat-label">Printing / Preparing</span>
         <strong class="stat-value">{{ counts['Preparing'] }}</strong>
     </a>
     <a href="{{ url_for('staff_dashboard', status='Ready') }}" class="stat-card stat-green {% if status_filter == 'Ready' and active_tab == 'queue' %}stat-active{% endif %}">
@@ -41,17 +44,59 @@
     </a>
 </div>
 
+<!-- Owner Summary Strip -->
+<div class="owner-summary-strip">
+    <div class="summary-chip">
+        <span>Active Pages in Queue</span>
+        <strong>{{ revenue['active_pages'] }} pages</strong>
+    </div>
+    <div class="summary-chip">
+        <span>Paid Revenue</span>
+        <strong class="text-blue">&#8377;{{ revenue['paid_total']|rupees }}</strong>
+    </div>
+    <div class="summary-chip">
+        <span>Pending Counter Collection</span>
+        <strong class="text-orange">&#8377;{{ revenue['pending_total']|rupees }}</strong>
+    </div>
+    <div class="summary-chip">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+            <span>Printer Status (Can Print?)</span>
+            <button type="button" id="checkPrinterNowBtn" class="btn btn-outline-xs">Check Now</button>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:2px;">
+            <span id="printerStatusBadge" class="badge {{ printer_readiness.badge_class }}">
+                {{ printer_readiness.label }}
+            </span>
+            <a href="{{ url_for('staff_dashboard', tab='printer') }}" class="muted-small">
+                {% if printer_settings.protocol == 'browser' or not printer_settings.printer_ip %}
+                    Browser Print
+                {% else %}
+                    {{ printer_settings.printer_ip }}:{{ printer_settings.printer_port }}
+                {% endif %}
+            </a>
+        </div>
+        <small id="printerStatusDetail" class="muted-small">{{ printer_readiness.message }}</small>
+    </div>
+</div>
+
 <!-- View Tabs -->
 <div class="tab-bar">
     <a href="{{ url_for('staff_dashboard', status=status_filter, q=search_query, tab='queue') }}"
-       class="tab-link {% if active_tab != 'flagged' %}active{% endif %}">
-        Print Queue ({{ jobs|length }})
+       class="tab-link {% if active_tab not in ('flagged', 'printer') %}active{% endif %}">
+        Print Works Queue ({{ jobs|length }})
     </a>
     <a href="{{ url_for('staff_dashboard', tab='flagged') }}"
        class="tab-link {% if active_tab == 'flagged' %}active{% endif %}">
         Flagged USNs
         {% if flagged_usns|length > 0 %}
             <span class="badge badge-red">{{ flagged_usns|length }}</span>
+        {% endif %}
+    </a>
+    <a href="{{ url_for('staff_dashboard', tab='printer') }}"
+       class="tab-link {% if active_tab == 'printer' %}active{% endif %}">
+        Printer Setup (IP &amp; Bridge)
+        {% if bridge_pending > 0 %}
+            <span class="badge badge-orange">{{ bridge_pending }} pending</span>
         {% endif %}
     </a>
 </div>
@@ -110,6 +155,158 @@
             {% endif %}
         </div>
     </section>
+
+{% elif active_tab == 'printer' %}
+    <!-- Printer IP & Bridge Configuration -->
+    <div class="printer-grid">
+        <section class="card">
+            <div class="card-header">
+                <h2>Connect Shop Printer (IP Address or Browser Print)</h2>
+            </div>
+            <div class="card-body">
+                {% if is_vercel %}
+                <div class="alert alert-warning" style="margin-top: 0; margin-bottom: 14px;">
+                    <strong>Important Vercel Network Note:</strong> This site is running on Vercel's cloud servers.
+                    A cloud server <strong>cannot connect directly</strong> to a private shop LAN IP like <code>192.168.1.50</code>.
+                    You have <strong>two ways</strong> to print from Vercel:
+                    <ol class="compact-list">
+                        <li><strong>1-Click Browser Print (Easiest):</strong> Click <strong>Print PDF</strong> on any job in the Print Queue from the Tuck Shop computer &mdash; it prints straight to your PC's USB, Wi-Fi, or IP-added printer.</li>
+                        <li><strong>Local Print Bridge (Silent IP Printing):</strong> Enable <em>Local Print Bridge Dispatch</em> below and run <code>printer_bridge.py</code> on the Tuck Shop PC. It pulls jobs from here and sends them to your printer IP on the shop LAN.</li>
+                    </ol>
+                </div>
+                {% else %}
+                <div class="alert alert-info" style="margin-top: 0; margin-bottom: 14px;">
+                    <strong>Local / Campus Server Mode:</strong> Because this server is running directly on your network, entering your printer's LAN IP (port <code>9100</code> or IPP <code>631</code>) can send PDFs straight to the printer. You can also use <strong>Print PDF</strong> in the queue at any time.
+                </div>
+                {% endif %}
+
+                <form action="{{ url_for('save_printer_settings') }}" method="post">
+                    <div class="form-grid-2">
+                        <div class="form-group">
+                            <label for="printer_name">Printer Label</label>
+                            <input type="text"
+                                   id="printer_name"
+                                   name="printer_name"
+                                   value="{{ printer_settings.printer_name }}"
+                                   placeholder="e.g. Tuck Shop HP LaserJet">
+                        </div>
+
+                        <div class="form-group">
+                            <label for="protocol">Print Mode / Protocol</label>
+                            <select id="protocol" name="protocol">
+                                <option value="raw_9100" {% if printer_settings.protocol == 'raw_9100' %}selected{% endif %}>
+                                    Network IP &mdash; Raw TCP / JetDirect (Port 9100)
+                                </option>
+                                <option value="ipp" {% if printer_settings.protocol == 'ipp' %}selected{% endif %}>
+                                    Network IP &mdash; IPP / AirPrint (Port 631)
+                                </option>
+                                <option value="browser" {% if printer_settings.protocol == 'browser' %}selected{% endif %}>
+                                    Browser Print Dialog (USB / Wi-Fi / PC Printer)
+                                </option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="form-grid-3">
+                        <div class="form-group">
+                            <label for="printer_ip">Printer IP Address / Host</label>
+                            <input type="text"
+                                   id="printer_ip"
+                                   name="printer_ip"
+                                   value="{{ printer_settings.printer_ip }}"
+                                   class="input-mono"
+                                   placeholder="e.g. 192.168.1.50">
+                            <span class="field-hint">Enter IP only (no http://)</span>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="printer_port">Port</label>
+                            <input type="number"
+                                   id="printer_port"
+                                   name="printer_port"
+                                   value="{{ printer_settings.printer_port }}"
+                                   min="1"
+                                   max="65535"
+                                   class="input-mono">
+                            <span class="field-hint">9100 for Raw TCP, 631 for IPP</span>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="ipp_path">IPP Path (if using IPP)</label>
+                            <input type="text"
+                                   id="ipp_path"
+                                   name="ipp_path"
+                                   value="{{ printer_settings.ipp_path }}"
+                                   class="input-mono"
+                                   placeholder="/ipp/print">
+                        </div>
+                    </div>
+
+                    <label class="checkbox-card">
+                        <input type="checkbox"
+                               name="bridge_dispatch"
+                               value="1"
+                               {% if printer_settings.bridge_dispatch %}checked{% endif %}>
+                        <span>
+                            <strong>Enable Local Print Bridge Dispatch (for Vercel + Private LAN Printer IP)</strong>
+                            <small>When checked, clicking "Send to IP" on Vercel queues the PDF for <code>printer_bridge.py</code> running on your Tuck Shop PC.</small>
+                        </span>
+                    </label>
+
+                    <div class="printer-actions-row">
+                        <button type="submit" class="btn btn-primary">Save Printer Settings</button>
+                        <button type="submit"
+                                formaction="{{ url_for('test_printer_connection') }}"
+                                class="btn btn-outline">
+                            Test Printer Connection
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </section>
+
+        <section class="card">
+            <div class="card-header">
+                <h2>Local Print Bridge Setup (Optional for Silent IP Printing)</h2>
+            </div>
+            <div class="card-body">
+                <p class="subtitle">Run this command on the Tuck Shop Windows/Mac PC (connected to the same Wi-Fi/LAN as the printer) to automatically print jobs sent from the Owner Dashboard:</p>
+                <pre class="code-block">python printer_bridge.py --server {{ request.url_root.rstrip('/') }} --token {{ bridge_token }}{% if printer_settings.printer_ip %} --printer-ip {{ printer_settings.printer_ip }}{% endif %}</pre>
+                <p class="field-hint mt-12">Bridge Token: <code class="input-mono">{{ bridge_token }}</code> (set via <code>BRIDGE_TOKEN</code> environment variable in production).</p>
+
+                {% if bridge_jobs %}
+                    <h3 class="sub-heading">Recent IP / Bridge Print Dispatches</h3>
+                    <div class="table-responsive">
+                        <table class="data-table data-table-compact">
+                            <thead>
+                                <tr>
+                                    <th>Code</th>
+                                    <th>File</th>
+                                    <th>Bridge Status</th>
+                                    <th>Details</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for b in bridge_jobs %}
+                                <tr>
+                                    <td class="input-mono"><strong>#{{ b.pickup_code }}</strong></td>
+                                    <td>{{ b.original_filename }}</td>
+                                    <td>
+                                        <span class="badge {% if b.status == 'Printed' %}badge-green{% elif b.status == 'Failed' %}badge-red{% else %}badge-orange{% endif %}">
+                                            {{ b.status }}
+                                        </span>
+                                    </td>
+                                    <td class="muted-small">{{ b.message or b.updated_at }}</td>
+                                </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                {% endif %}
+            </div>
+        </section>
+    </div>
+
 {% else %}
     <!-- Filter & Search Bar -->
     <section class="card filter-card">
@@ -146,7 +343,7 @@
                     <tr>
                         <th>4-Digit Code</th>
                         <th>Student USN &amp; Name</th>
-                        <th>PDF File</th>
+                        <th>PDF File &amp; Print</th>
                         <th>Print Specs</th>
                         <th>Amount &amp; Payment</th>
                         <th>Status &amp; Actions</th>
@@ -176,7 +373,22 @@
                                 <div class="file-name-cell" title="{{ job.original_filename }}">{{ job.original_filename }}</div>
                                 <div class="muted-small">{{ job.file_size_bytes|filesize }}</div>
                                 <div class="file-actions">
-                                    <a href="{{ url_for('download_pdf', job_id=job.id) }}" class="btn btn-primary btn-xs">Download PDF</a>
+                                    <button type="button"
+                                            class="btn btn-primary btn-xs js-print-pdf"
+                                            data-pdf-url="{{ url_for('download_pdf', job_id=job.id, view=1) }}"
+                                            data-job-code="{{ job.pickup_code }}">
+                                        Print PDF
+                                    </button>
+                                    {% if printer_settings.printer_ip and printer_settings.protocol != 'browser' %}
+                                        <form action="{{ url_for('print_job_to_ip', job_id=job.id) }}" method="post" class="inline-form">
+                                            <input type="hidden" name="current_filter" value="{{ status_filter }}">
+                                            <input type="hidden" name="current_search" value="{{ search_query }}">
+                                            <button type="submit" class="btn btn-orange btn-xs" title="Send directly to {{ printer_settings.printer_ip }}:{{ printer_settings.printer_port }}">
+                                                Send to IP
+                                            </button>
+                                        </form>
+                                    {% endif %}
+                                    <a href="{{ url_for('download_pdf', job_id=job.id) }}" class="btn btn-outline-xs">Download</a>
                                     <a href="{{ url_for('download_pdf', job_id=job.id, view=1) }}" target="_blank" rel="noopener" class="btn btn-outline-xs">Open</a>
                                 </div>
                             </td>

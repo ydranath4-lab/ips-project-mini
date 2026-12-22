@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import io
+import ipaddress
 import os
 import random
 import re
 import shutil
+import socket
 import sqlite3
+import struct
 import tempfile
+import urllib.error
+import urllib.request
 import uuid
 from datetime import timedelta
 from functools import wraps
@@ -100,7 +105,9 @@ def create_app() -> Flask:
     app.permanent_session_lifetime = timedelta(days=30)
     app.config.update(
         SECRET_KEY=os.environ.get("SECRET_KEY", "jain-tuckshop-dev-secret-key"),
-        STAFF_PIN=os.environ.get("STAFF_PIN", "admin123"),
+        OWNER_LOGIN_ID=os.environ.get("OWNER_LOGIN_ID", "owner"),
+        STAFF_PIN=os.environ.get("STAFF_PIN", os.environ.get("OWNER_PIN", "admin123")),
+        BRIDGE_TOKEN=os.environ.get("BRIDGE_TOKEN", "tuckshop-bridge-2026"),
         ALLOWED_EMAIL_DOMAIN=os.environ.get("ALLOWED_EMAIL_DOMAIN", "jainuniversity.ac.in"),
         MAX_CONTENT_LENGTH=20 * 1024 * 1024,  # 20 MB upload cap
         UPLOAD_FOLDER=str(upload_dir),
@@ -241,8 +248,44 @@ def init_db(app: Flask) -> None:
             created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
             last_login_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
         );
+
+        CREATE TABLE IF NOT EXISTS printer_settings (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            printer_name TEXT NOT NULL DEFAULT 'Tuck Shop Printer',
+            printer_ip TEXT NOT NULL DEFAULT '',
+            printer_port INTEGER NOT NULL DEFAULT 9100,
+            protocol TEXT NOT NULL DEFAULT 'raw_9100' CHECK (protocol IN ('raw_9100', 'ipp', 'browser')),
+            ipp_path TEXT NOT NULL DEFAULT '/ipp/print',
+            bridge_dispatch INTEGER NOT NULL DEFAULT 0,
+            last_status TEXT NOT NULL DEFAULT 'Unknown',
+            last_status_message TEXT NOT NULL DEFAULT 'Not checked yet',
+            last_checked_at TEXT DEFAULT NULL,
+            updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+        );
+
+        INSERT OR IGNORE INTO printer_settings (id, printer_name, printer_ip, printer_port, protocol, ipp_path, bridge_dispatch)
+        VALUES (1, 'Tuck Shop Printer', '', 9100, 'raw_9100', '/ipp/print', 0);
+
+        CREATE TABLE IF NOT EXISTS remote_print_queue (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'Pending' CHECK (status IN ('Pending', 'Printed', 'Failed')),
+            message TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+            FOREIGN KEY (job_id) REFERENCES print_jobs(id) ON DELETE CASCADE
+        );
         """
     )
+
+    # Safe column migration for existing printer_settings tables
+    cols = {row["name"] for row in db.execute("PRAGMA table_info(printer_settings)").fetchall()}
+    if "last_status" not in cols:
+        db.execute("ALTER TABLE printer_settings ADD COLUMN last_status TEXT NOT NULL DEFAULT 'Unknown'")
+    if "last_status_message" not in cols:
+        db.execute("ALTER TABLE printer_settings ADD COLUMN last_status_message TEXT NOT NULL DEFAULT 'Not checked yet'")
+    if "last_checked_at" not in cols:
+        db.execute("ALTER TABLE printer_settings ADD COLUMN last_checked_at TEXT DEFAULT NULL")
 
     existing_count = db.execute("SELECT COUNT(*) FROM print_jobs").fetchone()[0]
     if existing_count == 0:
@@ -511,6 +554,216 @@ def upsert_student(db: sqlite3.Connection, usn: str, student_name: str, college_
     )
 
 
+def get_printer_settings(db: sqlite3.Connection) -> sqlite3.Row:
+    row = db.execute("SELECT * FROM printer_settings WHERE id = 1").fetchone()
+    if row is None:
+        db.execute(
+            """
+            INSERT OR IGNORE INTO printer_settings
+                (id, printer_name, printer_ip, printer_port, protocol, ipp_path, bridge_dispatch)
+            VALUES (1, 'Tuck Shop Printer', '', 9100, 'raw_9100', '/ipp/print', 0)
+            """
+        )
+        db.commit()
+        row = db.execute("SELECT * FROM printer_settings WHERE id = 1").fetchone()
+    return row
+
+
+def is_private_or_local_host(host: str) -> bool:
+    clean = host.strip().lower()
+    if not clean:
+        return False
+    if clean in ("localhost",) or clean.endswith(".local") or clean.endswith(".lan"):
+        return True
+    try:
+        ip_obj = ipaddress.ip_address(clean)
+        return (
+            ip_obj.is_private
+            or ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_reserved
+            or ip_obj.is_multicast
+        )
+    except ValueError:
+        return False
+
+
+def validate_printer_host(host: str) -> str | None:
+    clean = host.strip()
+    if not clean:
+        return "Please enter a printer IP address or hostname."
+    if len(clean) > 253 or any(ch.isspace() for ch in clean):
+        return "Printer IP / host cannot contain spaces."
+    if "://" in clean or "/" in clean:
+        return "Enter only the IP address or hostname (for example 192.168.1.50), without http:// or paths."
+    try:
+        ipaddress.ip_address(clean)
+        return None
+    except ValueError:
+        if re.match(r"^[A-Za-z0-9.-]+$", clean):
+            return None
+        return "Invalid printer IP address or hostname."
+
+
+def update_printer_status(db: sqlite3.Connection, status: str, message: str) -> None:
+    db.execute(
+        """
+        UPDATE printer_settings
+        SET last_status = ?,
+            last_status_message = ?,
+            last_checked_at = datetime('now', 'localtime')
+        WHERE id = 1
+        """,
+        (status, message[:250]),
+    )
+
+
+def compute_printer_readiness(settings: sqlite3.Row) -> dict:
+    from datetime import datetime
+
+    protocol = settings["protocol"]
+    host = (settings["printer_ip"] or "").strip()
+    port = int(settings["printer_port"] or 9100)
+    bridge_dispatch = bool(settings["bridge_dispatch"])
+    last_status = settings["last_status"] or "Unknown"
+    last_msg = settings["last_status_message"] or "Not checked yet"
+    last_checked = settings["last_checked_at"]
+
+    if protocol == "browser" or not host:
+        return {
+            "can_print": True,
+            "status": "Browser",
+            "badge_class": "badge-blue",
+            "label": "Browser Print Ready",
+            "message": "Uses the Tuck Shop computer's connected printer via Browser Print Dialog.",
+            "printer_name": settings["printer_name"],
+            "last_checked_at": last_checked,
+        }
+
+    # Check staleness for Local Print Bridge heartbeats (45 seconds window)
+    if bridge_dispatch and last_checked:
+        try:
+            checked_dt = datetime.strptime(last_checked, "%Y-%m-%d %H:%M:%S")
+            age_seconds = (datetime.now() - checked_dt).total_seconds()
+            if age_seconds > 45:
+                return {
+                    "can_print": False,
+                    "status": "Offline",
+                    "badge_class": "badge-red",
+                    "label": "Bridge Offline",
+                    "message": f"Local Print Bridge last seen {int(age_seconds)}s ago. Start printer_bridge.py on the shop PC.",
+                    "printer_name": settings["printer_name"],
+                    "last_checked_at": last_checked,
+                }
+        except ValueError:
+            pass
+
+    if last_status == "Online":
+        return {
+            "can_print": True,
+            "status": "Online",
+            "badge_class": "badge-green",
+            "label": "Online — Can Print",
+            "message": last_msg,
+            "printer_name": settings["printer_name"],
+            "last_checked_at": last_checked,
+        }
+    if last_status == "Offline":
+        return {
+            "can_print": False,
+            "status": "Offline",
+            "badge_class": "badge-red",
+            "label": "Offline — Cannot Reach",
+            "message": last_msg,
+            "printer_name": settings["printer_name"],
+            "last_checked_at": last_checked,
+        }
+
+    return {
+        "can_print": False,
+        "status": "Unknown",
+        "badge_class": "badge-orange",
+        "label": f"Not Checked ({host}:{port})",
+        "message": "Click 'Check Printer Now' to verify connection, or use Browser Print.",
+        "printer_name": settings["printer_name"],
+        "last_checked_at": last_checked,
+    }
+
+
+def test_printer_tcp(host: str, port: int, timeout: float = 3.0) -> tuple[bool, str]:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True, f"Connected to printer at {host}:{port}."
+    except OSError as exc:
+        return False, f"Could not reach {host}:{port} ({exc})."
+
+
+def _ipp_attr(tag: int, name: str, value: bytes) -> bytes:
+    name_b = name.encode("utf-8")
+    return struct.pack(">BH", tag, len(name_b)) + name_b + struct.pack(">H", len(value)) + value
+
+
+def build_ipp_print_job_request(
+    pdf_bytes: bytes, printer_uri: str, job_name: str, copies: int = 1
+) -> bytes:
+    """Build a minimal IPP 1.1 Print-Job request carrying a PDF document."""
+    header = struct.pack(">BBHI", 1, 1, 0x0002, 1)
+    op_attrs = (
+        b"\x01"
+        + _ipp_attr(0x47, "attributes-charset", b"utf-8")
+        + _ipp_attr(0x48, "attributes-natural-language", b"en")
+        + _ipp_attr(0x45, "printer-uri", printer_uri.encode("utf-8"))
+        + _ipp_attr(0x42, "job-name", job_name[:120].encode("utf-8", errors="replace"))
+        + _ipp_attr(0x49, "document-format", b"application/pdf")
+    )
+    job_attrs = b"\x02" + _ipp_attr(0x21, "copies", struct.pack(">i", max(1, copies)))
+    return header + op_attrs + job_attrs + b"\x03" + pdf_bytes
+
+
+def send_pdf_to_printer(
+    host: str,
+    port: int,
+    protocol: str,
+    ipp_path: str,
+    pdf_bytes: bytes,
+    job_name: str,
+    copies: int = 1,
+) -> tuple[bool, str]:
+    """Send a PDF directly to a reachable network printer via Raw 9100 or IPP."""
+    if protocol == "ipp":
+        clean_path = ipp_path if ipp_path.startswith("/") else f"/{ipp_path}"
+        http_url = f"http://{host}:{port}{clean_path}"
+        printer_uri = f"ipp://{host}:{port}{clean_path}"
+        payload = build_ipp_print_job_request(pdf_bytes, printer_uri, job_name, copies=copies)
+        req = urllib.request.Request(
+            http_url,
+            data=payload,
+            headers={"Content-Type": "application/ipp"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                resp_bytes = resp.read()
+                if len(resp_bytes) >= 4:
+                    status_code = struct.unpack(">H", resp_bytes[2:4])[0]
+                    if status_code >= 0x0400:
+                        return False, f"Printer rejected IPP job (IPP status 0x{status_code:04x})."
+                return True, f"Sent '{job_name}' to IPP printer {host}:{port}{clean_path}."
+        except urllib.error.URLError as exc:
+            return False, f"IPP connection failed for {http_url} ({exc.reason})."
+        except OSError as exc:
+            return False, f"IPP network error for {http_url} ({exc})."
+
+    # Raw TCP / JetDirect port 9100
+    try:
+        with socket.create_connection((host, port), timeout=8.0) as sock:
+            for _ in range(max(1, copies)):
+                sock.sendall(pdf_bytes)
+        return True, f"Sent '{job_name}' ({copies} cop{'y' if copies == 1 else 'ies'}) to printer {host}:{port}."
+    except OSError as exc:
+        return False, f"Raw TCP print failed for {host}:{port} ({exc})."
+
+
 def register_routes(app: Flask) -> None:
     app.jinja_env.filters["filesize"] = format_file_size
     app.jinja_env.filters["rupees"] = format_rupees
@@ -540,6 +793,9 @@ def register_routes(app: Flask) -> None:
                 (logged_in_student["usn"],),
             ).fetchall()
 
+        printer_settings = get_printer_settings(db)
+        printer_readiness = compute_printer_readiness(printer_settings)
+
         return render_template(
             "index.html",
             allowed_domain=app.config["ALLOWED_EMAIL_DOMAIN"],
@@ -548,6 +804,7 @@ def register_routes(app: Flask) -> None:
             logged_in_student=logged_in_student,
             student_flag=student_flag,
             my_recent_jobs=my_recent_jobs,
+            printer_readiness=printer_readiness,
             bw_single_rate=BW_SINGLE_RATE,
             bw_double_rate=BW_DOUBLE_RATE,
             color_single_rate=COLOR_SINGLE_RATE,
@@ -848,28 +1105,40 @@ def register_routes(app: Flask) -> None:
 
         return render_template("ticket.html", job=job)
 
-    # ---------------- Staff Routes ---------------- #
+    # ---------------- Owner / Staff Routes ---------------- #
 
+    @app.route("/owner/login", methods=["GET", "POST"])
     @app.route("/staff/login", methods=["GET", "POST"])
     def staff_login():
         if session.get("staff_authenticated"):
             return redirect(url_for("staff_dashboard"))
 
         if request.method == "POST":
+            login_id = request.form.get("login_id", "").strip()
             pin = request.form.get("pin", "")
-            if pin == app.config["STAFF_PIN"]:
+            expected_id = app.config["OWNER_LOGIN_ID"].strip().lower()
+            if login_id.lower() == expected_id and pin == app.config["STAFF_PIN"]:
+                session.permanent = True
                 session["staff_authenticated"] = True
+                session["owner_login_id"] = app.config["OWNER_LOGIN_ID"]
                 return redirect(url_for("staff_dashboard"))
-            flash("Incorrect staff PIN. Please try again.", "error")
+            flash("Invalid Owner Login ID or PIN/Password. Please try again.", "error")
 
-        return render_template("staff_login.html")
+        return render_template(
+            "staff_login.html",
+            demo_login_id=app.config["OWNER_LOGIN_ID"],
+            demo_pin=app.config["STAFF_PIN"],
+        )
 
+    @app.route("/owner/logout", methods=["POST"])
     @app.route("/staff/logout", methods=["POST"])
     def staff_logout():
         session.pop("staff_authenticated", None)
-        flash("Signed out of Staff Dashboard.", "info")
+        session.pop("owner_login_id", None)
+        flash("Signed out of Owner Dashboard.", "info")
         return redirect(url_for("staff_login"))
 
+    @app.route("/owner", methods=["GET"])
     @app.route("/staff", methods=["GET"])
     @staff_required
     def staff_dashboard():
@@ -885,6 +1154,16 @@ def register_routes(app: Flask) -> None:
         counts = {s: 0 for s in VALID_STATUSES}
         for row in counter_rows:
             counts[row["status"]] = row["cnt"]
+
+        revenue_row = db.execute(
+            """
+            SELECT
+                COALESCE(SUM(CASE WHEN payment_status = 'Paid' THEN total_amount ELSE 0 END), 0) AS paid_total,
+                COALESCE(SUM(CASE WHEN payment_status = 'Unpaid' AND status != 'No-Show' THEN total_amount ELSE 0 END), 0) AS pending_total,
+                COALESCE(SUM(CASE WHEN status IN ('Queued', 'Preparing') THEN page_count * copies ELSE 0 END), 0) AS active_pages
+            FROM print_jobs
+            """
+        ).fetchone()
 
         flagged_usns = db.execute(
             """
@@ -934,18 +1213,41 @@ def register_routes(app: Flask) -> None:
         )
 
         jobs = db.execute(" ".join(query_parts), params).fetchall()
+        printer_settings = get_printer_settings(db)
+        printer_readiness = compute_printer_readiness(printer_settings)
+        bridge_pending = db.execute(
+            "SELECT COUNT(*) FROM remote_print_queue WHERE status = 'Pending'"
+        ).fetchone()[0]
+        bridge_jobs = db.execute(
+            """
+            SELECT q.*, j.pickup_code, j.original_filename, j.usn
+            FROM remote_print_queue q
+            JOIN print_jobs j ON j.id = q.job_id
+            ORDER BY q.id DESC
+            LIMIT 10
+            """
+        ).fetchall()
 
         return render_template(
             "staff.html",
             jobs=jobs,
             counts=counts,
+            revenue=revenue_row,
             flagged_usns=flagged_usns,
             flagged_map=flagged_map,
             status_filter=status_filter,
             search_query=search_query,
             active_tab=active_tab,
+            printer_settings=printer_settings,
+            printer_readiness=printer_readiness,
+            bridge_pending=bridge_pending,
+            bridge_jobs=bridge_jobs,
+            bridge_token=app.config["BRIDGE_TOKEN"],
+            is_vercel=bool(os.environ.get("VERCEL")),
+            owner_login_id=session.get("owner_login_id") or app.config["OWNER_LOGIN_ID"],
         )
 
+    @app.route("/owner/job/<int:job_id>/status", methods=["POST"])
     @app.route("/staff/job/<int:job_id>/status", methods=["POST"])
     @staff_required
     def update_job_status(job_id: int):
@@ -977,15 +1279,6 @@ def register_routes(app: Flask) -> None:
         elif action == "mark_no_show":
             flag_cleared = 0
 
-        # Persist student profile in DB & session so they don't re-enter details next time
-        upsert_student(db, usn, student_name, college_email)
-        session.permanent = True
-        session["student"] = {
-            "usn": usn,
-            "student_name": student_name,
-            "college_email": college_email,
-        }
-
         db.execute(
             """
             UPDATE print_jobs
@@ -1005,6 +1298,7 @@ def register_routes(app: Flask) -> None:
             )
         )
 
+    @app.route("/owner/clear-flag/<usn>", methods=["POST"])
     @app.route("/staff/clear-flag/<usn>", methods=["POST"])
     @staff_required
     def clear_usn_flag(usn: str):
@@ -1027,6 +1321,7 @@ def register_routes(app: Flask) -> None:
             flash(f"No active flags found for USN {clean_usn}.", "info")
         return redirect(url_for("staff_dashboard", tab="flagged"))
 
+    @app.route("/owner/download/<int:job_id>", methods=["GET"])
     @app.route("/staff/download/<int:job_id>", methods=["GET"])
     @staff_required
     def download_pdf(job_id: int):
@@ -1049,6 +1344,302 @@ def register_routes(app: Flask) -> None:
             download_name=f"{job['pickup_code']}_{job['usn']}_{job['original_filename']}",
             mimetype="application/pdf",
         )
+
+    @app.route("/owner/printer/save", methods=["POST"])
+    @staff_required
+    def save_printer_settings():
+        db = get_db()
+        printer_name = (request.form.get("printer_name") or "Tuck Shop Printer").strip()[:80]
+        printer_ip = (request.form.get("printer_ip") or "").strip()
+        protocol = request.form.get("protocol", "raw_9100").strip()
+        ipp_path = (request.form.get("ipp_path") or "/ipp/print").strip()[:120]
+        bridge_dispatch = 1 if request.form.get("bridge_dispatch") == "1" else 0
+
+        if protocol not in ("raw_9100", "ipp", "browser"):
+            protocol = "raw_9100"
+
+        try:
+            printer_port = int(request.form.get("printer_port") or (631 if protocol == "ipp" else 9100))
+        except ValueError:
+            printer_port = 631 if protocol == "ipp" else 9100
+
+        if not (1 <= printer_port <= 65535):
+            flash("Printer port must be between 1 and 65535.", "error")
+            return redirect(url_for("staff_dashboard", tab="printer"))
+
+        if protocol != "browser":
+            err = validate_printer_host(printer_ip)
+            if err:
+                flash(err, "error")
+                return redirect(url_for("staff_dashboard", tab="printer"))
+
+        db.execute(
+            """
+            UPDATE printer_settings
+            SET printer_name = ?,
+                printer_ip = ?,
+                printer_port = ?,
+                protocol = ?,
+                ipp_path = ?,
+                bridge_dispatch = ?,
+                updated_at = datetime('now', 'localtime')
+            WHERE id = 1
+            """,
+            (printer_name, printer_ip, printer_port, protocol, ipp_path or "/ipp/print", bridge_dispatch),
+        )
+        db.commit()
+
+        if os.environ.get("VERCEL") and is_private_or_local_host(printer_ip) and not bridge_dispatch:
+            flash(
+                f"Saved printer {printer_ip}:{printer_port}. Note: Vercel cloud servers cannot reach a private LAN IP "
+                "directly — use the 1-click 'Print PDF' button in the queue, or enable Local Print Bridge.",
+                "warning",
+            )
+        else:
+            flash(f"Saved printer configuration ({printer_name}: {printer_ip or 'Browser Print'}).", "info")
+        return redirect(url_for("staff_dashboard", tab="printer"))
+
+    @app.route("/owner/printer/test", methods=["POST"])
+    @staff_required
+    def test_printer_connection():
+        db = get_db()
+        settings = get_printer_settings(db)
+        host = (request.form.get("printer_ip") or settings["printer_ip"] or "").strip()
+        protocol = (request.form.get("protocol") or settings["protocol"] or "raw_9100").strip()
+        try:
+            port = int(request.form.get("printer_port") or settings["printer_port"] or 9100)
+        except ValueError:
+            port = 9100
+
+        if protocol == "browser":
+            flash("Browser Print mode uses your shop computer's built-in print dialog — ready to print.", "info")
+            return redirect(url_for("staff_dashboard", tab="printer"))
+
+        err = validate_printer_host(host)
+        if err:
+            flash(err, "error")
+            return redirect(url_for("staff_dashboard", tab="printer"))
+
+        if os.environ.get("VERCEL") and is_private_or_local_host(host):
+            flash(
+                f"Cannot reach private LAN IP {host}:{port} directly from Vercel's cloud servers. "
+                "To print on this shop printer from Vercel, either click 'Print PDF' in the queue (uses this PC's printer) "
+                "or run printer_bridge.py on the Tuck Shop PC.",
+                "warning",
+            )
+            return redirect(url_for("staff_dashboard", tab="printer"))
+
+        ok, msg = test_printer_tcp(host, port)
+        update_printer_status(db, "Online" if ok else "Offline", msg)
+        db.commit()
+        flash(msg, "info" if ok else "error")
+        return redirect(url_for("staff_dashboard", tab="printer"))
+
+    @app.route("/api/printer-status", methods=["GET"])
+    def api_printer_status():
+        db = get_db()
+        settings = get_printer_settings(db)
+        live = request.args.get("live") == "1"
+        host = (settings["printer_ip"] or "").strip()
+        port = int(settings["printer_port"] or 9100)
+        protocol = settings["protocol"]
+
+        if live and protocol != "browser" and host:
+            if os.environ.get("VERCEL") and is_private_or_local_host(host):
+                readiness = compute_printer_readiness(settings)
+                if not settings["bridge_dispatch"]:
+                    readiness["message"] = (
+                        f"Vercel cloud cannot test private LAN IP {host}:{port} directly. "
+                        "Enable Local Print Bridge and run printer_bridge.py on the shop PC for live checks."
+                    )
+                return jsonify(readiness)
+
+            ok, msg = test_printer_tcp(host, port, timeout=2.5)
+            update_printer_status(db, "Online" if ok else "Offline", msg)
+            db.commit()
+            settings = get_printer_settings(db)
+
+        return jsonify(compute_printer_readiness(settings))
+
+    @app.route("/owner/job/<int:job_id>/print-ip", methods=["POST"])
+    @staff_required
+    def print_job_to_ip(job_id: int):
+        db = get_db()
+        job = db.execute("SELECT * FROM print_jobs WHERE id = ?", (job_id,)).fetchone()
+        if job is None:
+            abort(404)
+
+        settings = get_printer_settings(db)
+        host = (settings["printer_ip"] or "").strip()
+        port = int(settings["printer_port"] or 9100)
+        protocol = settings["protocol"]
+        ipp_path = settings["ipp_path"] or "/ipp/print"
+        bridge_dispatch = bool(settings["bridge_dispatch"])
+
+        if protocol == "browser" or not host:
+            flash("No printer IP configured yet. Set an IP in Printer Setup or click 'Print PDF' to use your PC printer.", "warning")
+            return redirect(url_for("staff_dashboard", tab="printer"))
+
+        upload_dir = Path(app.config["UPLOAD_FOLDER"])
+        file_path = upload_dir / job["stored_filename"]
+        if not file_path.exists():
+            flash(f"PDF file for #{job['pickup_code']} was not found on disk.", "error")
+            return redirect(url_for("staff_dashboard"))
+
+        if os.environ.get("VERCEL") and is_private_or_local_host(host):
+            if bridge_dispatch:
+                db.execute(
+                    "INSERT INTO remote_print_queue (job_id, status, message) VALUES (?, 'Pending', ?)",
+                    (job_id, f"Queued for Local Print Bridge -> {host}:{port}"),
+                )
+                if job["status"] == "Queued":
+                    db.execute(
+                        "UPDATE print_jobs SET status = 'Preparing', updated_at = datetime('now', 'localtime') WHERE id = ?",
+                        (job_id,),
+                    )
+                db.commit()
+                flash(
+                    f"Order #{job['pickup_code']} queued for your Local Print Bridge (target {host}:{port}).",
+                    "info",
+                )
+            else:
+                flash(
+                    f"Vercel cloud cannot connect directly to private LAN IP {host}:{port}. "
+                    "Click 'Print PDF' to print from this browser, or enable 'Local Print Bridge' in Printer Setup.",
+                    "warning",
+                )
+            return redirect(
+                url_for(
+                    "staff_dashboard",
+                    status=request.form.get("current_filter", "All"),
+                    q=request.form.get("current_search", ""),
+                )
+            )
+
+        pdf_bytes = file_path.read_bytes()
+        ok, msg = send_pdf_to_printer(
+            host=host,
+            port=port,
+            protocol=protocol,
+            ipp_path=ipp_path,
+            pdf_bytes=pdf_bytes,
+            job_name=f"#{job['pickup_code']} {job['original_filename']}",
+            copies=int(job["copies"]),
+        )
+        if ok:
+            if job["status"] == "Queued":
+                db.execute(
+                    "UPDATE print_jobs SET status = 'Preparing', updated_at = datetime('now', 'localtime') WHERE id = ?",
+                    (job_id,),
+                )
+                db.commit()
+            flash(msg, "info")
+        else:
+            flash(msg, "error")
+
+        return redirect(
+            url_for(
+                "staff_dashboard",
+                status=request.form.get("current_filter", "All"),
+                q=request.form.get("current_search", ""),
+            )
+        )
+
+    # ---------------- Local Print Bridge API (for Vercel -> Shop LAN) ---------------- #
+
+    def _is_bridge_authorized() -> bool:
+        token = request.headers.get("X-Bridge-Token") or request.args.get("token") or ""
+        return bool(token) and token == app.config["BRIDGE_TOKEN"]
+
+    @app.route("/api/bridge/heartbeat", methods=["POST"])
+    def bridge_heartbeat():
+        if not _is_bridge_authorized():
+            return jsonify({"error": "Unauthorized bridge token"}), 401
+        data = request.get_json(silent=True) or {}
+        online = bool(data.get("online"))
+        message = str(data.get("message") or ("Connected via Local Print Bridge" if online else "Printer unreachable"))
+        db = get_db()
+        update_printer_status(db, "Online" if online else "Offline", message)
+        db.commit()
+        return jsonify({"ok": True, "status": "Online" if online else "Offline"})
+
+    @app.route("/api/bridge/next-job", methods=["GET"])
+    def bridge_next_job():
+        if not _is_bridge_authorized():
+            return jsonify({"error": "Unauthorized bridge token"}), 401
+
+        db = get_db()
+        row = db.execute(
+            """
+            SELECT q.id AS queue_id, q.job_id, j.pickup_code, j.original_filename,
+                   j.copies, j.print_type, j.sides, j.usn
+            FROM remote_print_queue q
+            JOIN print_jobs j ON j.id = q.job_id
+            WHERE q.status = 'Pending'
+            ORDER BY q.id ASC
+            LIMIT 1
+            """
+        ).fetchone()
+        if row is None:
+            return jsonify({"job": None})
+
+        settings = get_printer_settings(db)
+        return jsonify(
+            {
+                "job": {
+                    "queue_id": row["queue_id"],
+                    "job_id": row["job_id"],
+                    "pickup_code": row["pickup_code"],
+                    "original_filename": row["original_filename"],
+                    "copies": row["copies"],
+                    "print_type": row["print_type"],
+                    "sides": row["sides"],
+                    "usn": row["usn"],
+                    "pdf_url": url_for("bridge_job_pdf", job_id=row["job_id"], _external=False),
+                    "printer_ip": settings["printer_ip"],
+                    "printer_port": settings["printer_port"],
+                    "protocol": settings["protocol"],
+                    "ipp_path": settings["ipp_path"],
+                }
+            }
+        )
+
+    @app.route("/api/bridge/job/<int:job_id>/pdf", methods=["GET"])
+    def bridge_job_pdf(job_id: int):
+        if not _is_bridge_authorized():
+            return jsonify({"error": "Unauthorized bridge token"}), 401
+        db = get_db()
+        job = db.execute("SELECT * FROM print_jobs WHERE id = ?", (job_id,)).fetchone()
+        if job is None:
+            abort(404)
+        upload_dir = Path(app.config["UPLOAD_FOLDER"])
+        if not (upload_dir / job["stored_filename"]).exists():
+            abort(404)
+        return send_from_directory(
+            app.config["UPLOAD_FOLDER"],
+            job["stored_filename"],
+            as_attachment=False,
+            mimetype="application/pdf",
+        )
+
+    @app.route("/api/bridge/queue/<int:queue_id>/result", methods=["POST"])
+    def bridge_job_result(queue_id: int):
+        if not _is_bridge_authorized():
+            return jsonify({"error": "Unauthorized bridge token"}), 401
+        data = request.get_json(silent=True) or {}
+        status = "Printed" if data.get("ok") else "Failed"
+        message = str(data.get("message", ""))[:300]
+        db = get_db()
+        db.execute(
+            """
+            UPDATE remote_print_queue
+            SET status = ?, message = ?, updated_at = datetime('now', 'localtime')
+            WHERE id = ?
+            """,
+            (status, message, queue_id),
+        )
+        db.commit()
+        return jsonify({"updated": True, "status": status})
 
 
 app = create_app()

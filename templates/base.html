@@ -22,6 +22,10 @@
                    class="nav-link {% if request.endpoint in ('index', 'view_ticket') %}active{% endif %}">
                     Student Print Portal
                 </a>
+                <a href="{{ url_for('staff_dashboard') if session.get('staff_authenticated') else url_for('staff_login') }}"
+                   class="nav-link {% if request.endpoint in ('staff_dashboard', 'staff_login') %}active{% endif %}">
+                    Owner Dashboard
+                </a>
                 {% if session.get('staff_authenticated') %}
                 <form action="{{ url_for('staff_logout') }}" method="post" class="inline-form">
                     <button type="submit" class="btn btn-outline-sm">Sign Out</button>

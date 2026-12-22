@@ -1,23 +1,38 @@
 {% extends "base.html" %}
-{% block title %}Staff Login — Jain University Tuck Shop{% endblock %}
+{% block title %}Owner Login — Jain University Tuck Shop{% endblock %}
 
 {% block content %}
 <div class="login-wrapper">
     <section class="card login-card">
         <div class="card-header">
-            <h2>Tuck Shop Staff Sign In</h2>
+            <h2>Tuck Shop Owner Sign In</h2>
         </div>
         <div class="card-body">
-            <p class="subtitle">Enter the staff PIN to access incoming print jobs, PDF downloads, and USN flags.</p>
-            <form action="{{ url_for('staff_login') }}" method="post">
+            <p class="subtitle">Sign in with your Owner Login ID and PIN to view incoming print works, print PDFs, manage printer IP settings, and handle USN flags.</p>
+            <form action="{{ url_for('staff_login') }}" method="post" class="mt-12">
                 <div class="form-group">
-                    <label for="pin">Staff PIN / Password</label>
-                    <input type="password" id="pin" name="pin" required autofocus placeholder="Enter staff PIN">
+                    <label for="login_id">Owner Login ID <span class="req">*</span></label>
+                    <input type="text"
+                           id="login_id"
+                           name="login_id"
+                           required
+                           autofocus
+                           autocomplete="username"
+                           placeholder="Enter owner login ID">
                 </div>
-                <button type="submit" class="btn btn-primary btn-block">Sign In to Staff Dashboard</button>
+                <div class="form-group">
+                    <label for="pin">Password / PIN <span class="req">*</span></label>
+                    <input type="password"
+                           id="pin"
+                           name="pin"
+                           required
+                           autocomplete="current-password"
+                           placeholder="Enter owner PIN / password">
+                </div>
+                <button type="submit" class="btn btn-primary btn-block">Sign In to Owner Dashboard</button>
             </form>
             <div class="demo-note">
-                Default demo PIN: <code>admin123</code>
+                Default demo credentials &mdash; Login ID: <code>{{ demo_login_id }}</code> &middot; PIN: <code>{{ demo_pin }}</code>
             </div>
         </div>
     </section>
