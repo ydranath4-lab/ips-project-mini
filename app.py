@@ -233,6 +233,7 @@ def init_db(app: Flask) -> None:
             status TEXT NOT NULL DEFAULT 'Queued' CHECK (status IN ('Queued', 'Preparing', 'Ready', 'Collected', 'No-Show')),
             flag_cleared INTEGER NOT NULL DEFAULT 0,
             cleared_at TEXT DEFAULT NULL,
+            completed_at TEXT DEFAULT NULL,
             created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
             updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
         );
@@ -278,7 +279,11 @@ def init_db(app: Flask) -> None:
         """
     )
 
-    # Safe column migration for existing printer_settings tables
+    # Safe column migrations for existing tables
+    job_cols = {row["name"] for row in db.execute("PRAGMA table_info(print_jobs)").fetchall()}
+    if "completed_at" not in job_cols:
+        db.execute("ALTER TABLE print_jobs ADD COLUMN completed_at TEXT DEFAULT NULL")
+
     cols = {row["name"] for row in db.execute("PRAGMA table_info(printer_settings)").fetchall()}
     if "last_status" not in cols:
         db.execute("ALTER TABLE printer_settings ADD COLUMN last_status TEXT NOT NULL DEFAULT 'Unknown'")
@@ -287,9 +292,12 @@ def init_db(app: Flask) -> None:
     if "last_checked_at" not in cols:
         db.execute("ALTER TABLE printer_settings ADD COLUMN last_checked_at TEXT DEFAULT NULL")
 
+    upload_dir = Path(app.config["UPLOAD_FOLDER"])
+    cleanup_expired_completed_jobs(db, upload_dir)
+
     existing_count = db.execute("SELECT COUNT(*) FROM print_jobs").fetchone()[0]
     if existing_count == 0:
-        seed_sample_jobs(db, Path(app.config["UPLOAD_FOLDER"]))
+        seed_sample_jobs(db, upload_dir)
 
     # Ensure existing print_jobs students (including seeded ones) are registered in students table
     db.execute(
@@ -303,8 +311,38 @@ def init_db(app: Flask) -> None:
     db.commit()
 
 
+def cleanup_expired_completed_jobs(db: sqlite3.Connection, upload_dir: Path) -> int:
+    """Remove completed ('Collected') print jobs more than 24 hours after completion."""
+    expired_rows = db.execute(
+        """
+        SELECT id, stored_filename
+        FROM print_jobs
+        WHERE status = 'Collected'
+          AND COALESCE(completed_at, updated_at) <= datetime('now', 'localtime', '-24 hours')
+        """
+    ).fetchall()
+    if not expired_rows:
+        return 0
+
+    for row in expired_rows:
+        stored_name = row["stored_filename"]
+        if stored_name:
+            file_path = upload_dir / stored_name
+            try:
+                if file_path.is_file():
+                    file_path.unlink()
+            except OSError:
+                pass
+
+    expired_ids = [row["id"] for row in expired_rows]
+    placeholders = ",".join("?" for _ in expired_ids)
+    db.execute(f"DELETE FROM print_jobs WHERE id IN ({placeholders})", expired_ids)
+    db.commit()
+    return len(expired_rows)
+
+
 def seed_sample_jobs(db: sqlite3.Connection, upload_dir: Path) -> None:
-    """Seed 3 realistic sample print jobs with valid sample PDFs."""
+    """Seed realistic sample print jobs across queue statuses with valid sample PDFs."""
     samples = [
         {
             "pickup_code": "4829",
@@ -325,6 +363,28 @@ def seed_sample_jobs(db: sqlite3.Connection, upload_dir: Path) -> None:
             "upi_txn_ref": "UPI409812773",
             "status": "Queued",
             "flag_cleared": 0,
+            "completed_at": None,
+        },
+        {
+            "pickup_code": "6158",
+            "usn": "25BTRCS042",
+            "student_name": "Ananya Reddy",
+            "college_email": "ananya.25btrcs042@jainuniversity.ac.in",
+            "hostel_room": "",
+            "original_filename": "ML_Mini_Project_Slides.pdf",
+            "stored_filename": "seed_6158_ml_slides.pdf",
+            "page_count": 8,
+            "copies": 1,
+            "print_type": "color",
+            "sides": "double",
+            "finishing": "none",
+            "instructions": "2 slides per sheet if possible.",
+            "payment_method": "online_upi",
+            "payment_status": "Paid",
+            "upi_txn_ref": "UPI771204918",
+            "status": "Preparing",
+            "flag_cleared": 0,
+            "completed_at": None,
         },
         {
             "pickup_code": "7314",
@@ -345,6 +405,28 @@ def seed_sample_jobs(db: sqlite3.Connection, upload_dir: Path) -> None:
             "upi_txn_ref": "",
             "status": "Ready",
             "flag_cleared": 0,
+            "completed_at": None,
+        },
+        {
+            "pickup_code": "8490",
+            "usn": "26BTRCD029",
+            "student_name": "Karthik Menon",
+            "college_email": "karthik.26btrcd029@jainuniversity.ac.in",
+            "hostel_room": "",
+            "original_filename": "CN_Unit2_Notes.pdf",
+            "stored_filename": "seed_8490_cn_notes.pdf",
+            "page_count": 15,
+            "copies": 1,
+            "print_type": "bw",
+            "sides": "double",
+            "finishing": "staple",
+            "instructions": "",
+            "payment_method": "online_upi",
+            "payment_status": "Paid",
+            "upi_txn_ref": "UPI559013421",
+            "status": "Collected",
+            "flag_cleared": 0,
+            "completed_at": "recent",
         },
         {
             "pickup_code": "1952",
@@ -365,6 +447,7 @@ def seed_sample_jobs(db: sqlite3.Connection, upload_dir: Path) -> None:
             "upi_txn_ref": "",
             "status": "No-Show",
             "flag_cleared": 0,
+            "completed_at": None,
         },
     ]
 
@@ -395,8 +478,10 @@ def seed_sample_jobs(db: sqlite3.Connection, upload_dir: Path) -> None:
                 original_filename, stored_filename, file_size_bytes,
                 page_count, copies, print_type, sides, finishing, instructions,
                 total_amount, payment_method, payment_status, upi_txn_ref,
-                status, flag_cleared
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                status, flag_cleared, completed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                CASE WHEN ? = 'recent' THEN datetime('now', 'localtime', '-2 hours') ELSE NULL END
+            )
             """,
             (
                 item["pickup_code"],
@@ -419,6 +504,7 @@ def seed_sample_jobs(db: sqlite3.Connection, upload_dir: Path) -> None:
                 item["upi_txn_ref"],
                 item["status"],
                 item["flag_cleared"],
+                item["completed_at"],
             ),
         )
 
@@ -771,6 +857,7 @@ def register_routes(app: Flask) -> None:
     @app.route("/", methods=["GET"])
     def index():
         db = get_db()
+        cleanup_expired_completed_jobs(db, Path(app.config["UPLOAD_FOLDER"]))
         track_query = request.args.get("track", "").strip().upper()
         tracked_jobs = []
         if track_query:
@@ -938,6 +1025,7 @@ def register_routes(app: Flask) -> None:
     @app.route("/submit", methods=["POST"])
     def submit_print_job():
         db = get_db()
+        cleanup_expired_completed_jobs(db, Path(app.config["UPLOAD_FOLDER"]))
 
         logged_student = session.get("student") or {}
         usn = (request.form.get("usn") or logged_student.get("usn") or "").strip().upper()
@@ -1143,6 +1231,7 @@ def register_routes(app: Flask) -> None:
     @staff_required
     def staff_dashboard():
         db = get_db()
+        cleanup_expired_completed_jobs(db, Path(app.config["UPLOAD_FOLDER"]))
         status_filter = request.args.get("status", "All").strip()
         search_query = request.args.get("q", "").strip().upper()
         active_tab = request.args.get("tab", "queue").strip()
@@ -1270,19 +1359,26 @@ def register_routes(app: Flask) -> None:
         new_status = next_status_map[action]
         payment_status = job["payment_status"]
         flag_cleared = job["flag_cleared"]
+        completed_at_expr = "completed_at"
 
         if action == "mark_collected":
             payment_status = "Paid"
+            completed_at_expr = "datetime('now', 'localtime')"
             # If a previously No-Show job is collected and paid, mark its flag settled
             if job["status"] == "No-Show":
                 flag_cleared = 1
         elif action == "mark_no_show":
             flag_cleared = 0
+            completed_at_expr = "NULL"
 
         db.execute(
-            """
+            f"""
             UPDATE print_jobs
-            SET status = ?, payment_status = ?, flag_cleared = ?, updated_at = datetime('now', 'localtime')
+            SET status = ?,
+                payment_status = ?,
+                flag_cleared = ?,
+                completed_at = {completed_at_expr},
+                updated_at = datetime('now', 'localtime')
             WHERE id = ?
             """,
             (new_status, payment_status, flag_cleared, job_id),

@@ -333,6 +333,9 @@
                 {% endif %}
             </form>
         </div>
+        <div class="muted-small" style="padding: 0 18px 12px 18px;">
+            Auto-cleanup enabled: orders marked <strong>Completed</strong> are automatically removed from the list 24 hours after completion.
+        </div>
     </section>
 
     <!-- Print Queue Table -->
@@ -425,6 +428,9 @@
                                         {% elif job.status == 'Collected' %}Completed
                                         {% else %}{{ job.status }}{% endif %}
                                     </span>
+                                    {% if job.status == 'Collected' %}
+                                        <div class="muted-small">Done: {{ job.completed_at or job.updated_at }} (auto-clears after 24h)</div>
+                                    {% endif %}
                                 </div>
                                 <div class="action-buttons">
                                     {% if job.status == 'Queued' %}
